@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "gustavo.media",
+  "name": "Music Info & Lyrics",
+  "version": "1.0.0",
+  "author": "Gustavo",
+  "description": "MPRIS media control service",
+  "kinds": [
+    "service",
+    "bar-widget"
+  ],
+  "keepLoaded": true,
+  "entryPoints": {
+    "service": "Service.qml",
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Music Info & Lyrics",
+    "description": "MPRIS now-playing with playback controls",
+    "category": "Media",
+    "allowMultiple": false
+  },
+  "omarchy": {
+    "clonedFrom": "omarchy.media"
+  }
+}

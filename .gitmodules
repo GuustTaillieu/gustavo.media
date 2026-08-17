@@ -1,0 +1,3 @@
+[submodule "lyrics-fetcher"]
+	path = lyrics-fetcher
+	url = git@github.com:GuustTaillieu/lyrics-fetcher.git
