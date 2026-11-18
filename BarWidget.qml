@@ -42,8 +42,37 @@ BarWidget {
   property bool popupOpen: false
   function close() { popupOpen = false }
 
-  // Flexible width limit: 280px in lyrics mode, 190px in title mode
-  readonly property real maxLabelWidth: root.lyricsMode ? Style.space(280) : Style.space(190)
+  readonly property real screenWidth: {
+    if (root.bar && root.bar.barWindow && root.bar.barWindow.width) return root.bar.barWindow.width
+    if (root.bar && root.bar.screen && root.bar.screen.width) return root.bar.screen.width
+    if (root.bar && root.bar.monitor && root.bar.monitor.width) return root.bar.monitor.width
+    if (root.bar && root.bar.width) return root.bar.width
+    return 1920
+  }
+
+  // Flexible width limit adapted for 4K / ultrawide displays
+  readonly property real maxLabelWidth: {
+    var userLyricsMax = root.setting("maxLyricsWidth", 0)
+    var userTitleMax = root.setting("maxTitleWidth", 0)
+
+    if (root.lyricsMode) {
+      if (userLyricsMax > 0) return Style.space(userLyricsMax)
+      // 4K displays (~3840px horizontal) or ultrawide: generous width for lyrics
+      if (root.screenWidth >= 3200) return Style.space(680)
+      // 1440p displays (~2560px horizontal):
+      if (root.screenWidth >= 2400) return Style.space(520)
+      // 1080p and standard displays:
+      return Style.space(380)
+    } else {
+      if (userTitleMax > 0) return Style.space(userTitleMax)
+      // 4K displays:
+      if (root.screenWidth >= 3200) return Style.space(420)
+      // 1440p displays:
+      if (root.screenWidth >= 2400) return Style.space(320)
+      // 1080p and standard displays:
+      return Style.space(240)
+    }
+  }
 
   // Lyrics state
   property bool lyricsMode: false
@@ -57,6 +86,7 @@ BarWidget {
   readonly property string activeTrackKey: (root.title || "") + "::" + (root.artist || "")
 
   readonly property string displayText: {
+    if (!root.hasMedia) return "No media"
     if (root.lyricsMode) {
       if (root.lyricsLoading && !root.lyricsData) return "Loading lyrics..."
       if (root.lyricsData && root.lyricsData.isInstrumental) return "♪ Instrumental ♪"
@@ -65,7 +95,7 @@ BarWidget {
       if (root.lyricsLoading) return "Loading lyrics..."
       return "..."
     }
-    return root.title + (root.artist ? "  ·  " + root.artist : "")
+    return root.title + (root.artist ? " · " + root.artist : "")
   }
 
   property string fetchingKey: ""
@@ -86,8 +116,51 @@ BarWidget {
     }
   }
 
+  // Real CAVA Audio Visualizer Process
+  // Ultra-lightweight: runs ONLY when playback is active to guarantee 0% idle CPU
+  property var cavaValues: [0, 0, 0, 0]
+
+  function resetCavaValues() {
+    cavaValues = [0, 0, 0, 0]
+  }
+
+  function handleCavaOutput(line) {
+    if (!line) return
+    var parts = line.trim().split(";")
+    if (parts.length < 4) return
+    var v0 = Math.min(100, Math.max(0, parseInt(parts[0], 10) || 0)) / 100.0
+    var v1 = Math.min(100, Math.max(0, parseInt(parts[1], 10) || 0)) / 100.0
+    var v2 = Math.min(100, Math.max(0, parseInt(parts[2], 10) || 0)) / 100.0
+    var v3 = Math.min(100, Math.max(0, parseInt(parts[3], 10) || 0)) / 100.0
+
+    // Direct 4-band spectrum: Bass, Low-Mid, High-Mid, Treble (compact, non-mirrored)
+    root.cavaValues = [v0, v1, v2, v3]
+  }
+
+  readonly property bool cavaShouldRun: root.hasMedia && root.activePlayer && root.activePlayer.isPlaying
+
+  Process {
+    id: cavaProcess
+    command: ["cava", "-p", "/home/gustavo/.config/omarchy/plugins/gustavo.media/cava.conf"]
+    running: root.cavaShouldRun
+    stdout: SplitParser {
+      onRead: function(line) {
+        root.handleCavaOutput(line)
+      }
+    }
+    onExited: function(exitCode, exitStatus) {
+      root.resetCavaValues()
+    }
+  }
+
+  onCavaShouldRunChanged: {
+    if (!root.cavaShouldRun) {
+      root.resetCavaValues()
+    }
+  }
+
   function startLyricsFetch() {
-    if (!root.title && !root.artist) {
+    if (!root.hasMedia || (!root.title && !root.artist)) {
       root.lyricsData = null
       root.lyricsLoading = false
       return
@@ -185,18 +258,36 @@ BarWidget {
     onTriggered: root.lyricsMode = false
   }
 
-  visible: hasMedia
-  implicitWidth: hasMedia ? row.implicitWidth + Style.space(14) : 0
+  visible: true
+  implicitWidth: row.implicitWidth + Style.space(14)
   implicitHeight: barSize
+
+  Behavior on implicitWidth {
+    NumberAnimation { duration: 180; easing.type: Easing.OutCubic }
+  }
 
   Row {
     id: row
     anchors.centerIn: parent
     spacing: Style.space(6)
 
+    // Music note icon when no media is playing
+    Text {
+      id: emptyIcon
+      anchors.verticalCenter: parent.verticalCenter
+      visible: !root.hasMedia
+      text: "󰝚"
+      color: root.bar ? root.bar.barForeground : "#ffffff"
+      font.family: root.bar ? root.bar.fontFamily : Style.font.family
+      font.pixelSize: Style.font.body
+      opacity: 0.6
+    }
+
+    // Real CAVA audio visualizer when media is playing (compact, 4 frequency bands)
     Item {
       id: visualizer
-      width: Style.space(14)
+      visible: root.hasMedia
+      width: Style.space(12.5)
       height: Style.space(13)
       anchors.verticalCenter: parent.verticalCenter
 
@@ -206,21 +297,16 @@ BarWidget {
         : (root.bar ? Qt.darker(root.bar.barForeground, 1.5) : "#888888")
 
       Row {
+        id: visualizerRow
         anchors.centerIn: parent
-        spacing: Style.space(2)
+        spacing: Style.space(1.5)
         height: parent.height
 
         Repeater {
-          model: [
-            { minH: 3, maxH: 11, dur: 460 },
-            { minH: 4, maxH: 13, dur: 360 },
-            { minH: 3, maxH: 12, dur: 520 },
-            { minH: 2, maxH: 9, dur: 410 }
-          ]
+          model: 4
 
           Item {
             id: barSlot
-            required property var modelData
             required property int index
 
             width: Style.space(2)
@@ -238,28 +324,14 @@ BarWidget {
                 ColorAnimation { duration: 160 }
               }
 
-              height: Style.space(visualizer.isPlaying ? barSlot.modelData.minH : 2.5)
+              readonly property real barLevel: (root.cavaValues && root.cavaValues.length > index)
+                ? root.cavaValues[index]
+                : 0.0
 
-              SequentialAnimation on height {
-                running: visualizer.isPlaying
-                loops: Animation.Infinite
-                alwaysRunToEnd: false
-
-                NumberAnimation {
-                  to: Style.space(barSlot.modelData.maxH)
-                  duration: barSlot.modelData.dur
-                  easing.type: Easing.InOutSine
-                }
-                NumberAnimation {
-                  to: Style.space(barSlot.modelData.minH)
-                  duration: barSlot.modelData.dur
-                  easing.type: Easing.InOutSine
-                }
-              }
+              height: Style.space(visualizer.isPlaying ? (2.5 + (10.0 * barLevel)) : 2.5)
 
               Behavior on height {
-                enabled: !visualizer.isPlaying
-                NumberAnimation { duration: 200; easing.type: Easing.OutQuad }
+                NumberAnimation { duration: 32; easing.type: Easing.OutQuad }
               }
             }
           }
@@ -271,7 +343,7 @@ BarWidget {
     Item {
       id: labelContainer
       anchors.verticalCenter: parent.verticalCenter
-      visible: !root.bar.vertical && root.title !== ""
+      visible: !root.bar || !root.bar.vertical
       clip: true
       height: Style.space(16)
       width: Math.min(root.maxLabelWidth, Math.max(activeText.implicitWidth, prevText.implicitWidth, Style.space(10)))
@@ -289,7 +361,7 @@ BarWidget {
           activeText.text = currentStr
           activeText.x = 0
           rollAnim.restart()
-          if (root.lyricsMode && activeText.overflows) {
+          if (root.hasMedia && root.lyricsMode && activeText.overflows) {
             panAnim.restart()
           } else {
             panAnim.stop()
@@ -309,7 +381,7 @@ BarWidget {
         anchors.verticalCenter: parent.verticalCenter
         text: ""
         color: root.bar ? root.bar.barForeground : "#ffffff"
-        font.family: root.bar.fontFamily
+        font.family: root.bar ? root.bar.fontFamily : Style.font.family
         font.pixelSize: Style.font.body
         opacity: 0
         y: 0
@@ -325,19 +397,23 @@ BarWidget {
           anchors.verticalCenter: parent.verticalCenter
           text: labelContainer.currentStr
           color: root.bar ? root.bar.barForeground : "#ffffff"
-          font.family: root.bar.fontFamily
+          font.family: root.bar ? root.bar.fontFamily : Style.font.family
           font.pixelSize: Style.font.body
-          opacity: 1
+          opacity: root.hasMedia ? 1.0 : 0.6
           x: 0
-          width: root.lyricsMode ? undefined : labelContainer.width
-          elide: root.lyricsMode ? Text.ElideNone : Text.ElideRight
+          width: (root.hasMedia && root.lyricsMode) ? undefined : labelContainer.width
+          elide: (root.hasMedia && root.lyricsMode) ? Text.ElideNone : Text.ElideRight
 
           readonly property bool overflows: implicitWidth > labelContainer.width
           readonly property real targetScrollX: -(implicitWidth - labelContainer.width)
 
+          Behavior on opacity {
+            NumberAnimation { duration: 180 }
+          }
+
           SequentialAnimation on x {
             id: panAnim
-            running: root.lyricsMode && activeText.overflows && !root.popupOpen
+            running: root.hasMedia && root.lyricsMode && activeText.overflows && !root.popupOpen
             loops: Animation.Infinite
 
             // 1. Pause at the start of sentence for 1.3s
@@ -397,7 +473,7 @@ BarWidget {
           target: activeSlot
           property: "opacity"
           from: 0.0
-          to: 1.0
+          to: root.hasMedia ? 1.0 : 0.6
           duration: 280
           easing.type: Easing.OutQuad
         }
@@ -408,11 +484,14 @@ BarWidget {
   MouseArea {
     anchors.fill: parent
     hoverEnabled: true
-    cursorShape: root.activePlayer ? Qt.PointingHandCursor : Qt.ArrowCursor
+    cursorShape: Qt.PointingHandCursor
     acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
 
     onClicked: function(mouse) {
-      if (!root.activePlayer) return
+      if (!root.hasMedia) {
+        root.popupOpen = !root.popupOpen
+        return
+      }
       if (mouse.button === Qt.MiddleButton) {
         if (root.mediaService) root.mediaService.runAction("next", false)
       } else if (mouse.button === Qt.RightButton) {
@@ -436,8 +515,8 @@ BarWidget {
       else if (wheel.angleDelta.y < 0 && root.mediaService) root.mediaService.runAction("next", false)
     }
     onEntered: if (root.bar) {
-      var tip = root.hasMedia ? (root.title + (root.artist ? " — " + root.artist : "")) : ""
-      if (tip) tip += root.lyricsMode ? " (Click: Title view)" : " (Click: Lyrics view)"
+      var tip = root.hasMedia ? (root.title + (root.artist ? " — " + root.artist : "")) : "No media playing"
+      if (root.hasMedia) tip += root.lyricsMode ? " (Click: Title view)" : " (Click: Lyrics view)"
       root.bar.showTooltip(root, tip)
     }
     onExited: if (root.bar) root.bar.hideTooltip(root)
@@ -492,18 +571,19 @@ BarWidget {
           width: parent.width - Style.space(74)
 
           Text {
-            text: root.title || "Nothing playing"
+            text: root.hasMedia ? root.title : "No media playing"
             color: root.bar.foreground
             font.family: root.bar.fontFamily
             font.pixelSize: Style.font.subtitle
             font.bold: true
+            opacity: root.hasMedia ? 1.0 : 0.8
             elide: Text.ElideRight
             width: parent.width
           }
 
           Text {
-            text: root.artist
-            color: Qt.darker(root.bar.foreground, 1.3)
+            text: root.hasMedia ? root.artist : "No active playback"
+            color: Qt.darker(root.bar.foreground, 1.4)
             font.family: root.bar.fontFamily
             font.pixelSize: Style.font.bodySmall
             elide: Text.ElideRight
@@ -512,7 +592,7 @@ BarWidget {
           }
 
           Text {
-            text: root.activePlayer && root.activePlayer.trackAlbum ? root.activePlayer.trackAlbum : ""
+            text: root.hasMedia && root.activePlayer && root.activePlayer.trackAlbum ? root.activePlayer.trackAlbum : ""
             color: Qt.darker(root.bar.foreground, 1.6)
             font.family: root.bar.fontFamily
             font.pixelSize: Style.font.caption
@@ -569,10 +649,20 @@ BarWidget {
         borderSpec: Border.controlSpec("normal", root.bar.foreground, Color.accent)
         clip: true
 
+        // Empty state when no media is playing
+        Text {
+          anchors.centerIn: parent
+          visible: !root.hasMedia
+          text: "Play music to display lyrics and controls"
+          color: Qt.darker(root.bar.foreground, 1.6)
+          font.family: root.bar.fontFamily
+          font.pixelSize: Style.font.caption
+        }
+
         // Loading state
         Text {
           anchors.centerIn: parent
-          visible: root.lyricsLoading && !root.lyricsData
+          visible: root.hasMedia && root.lyricsLoading && !root.lyricsData
           text: "Fetching lyrics..."
           color: Qt.darker(root.bar.foreground, 1.4)
           font.family: root.bar.fontFamily
@@ -582,7 +672,7 @@ BarWidget {
         // Instrumental state
         Text {
           anchors.centerIn: parent
-          visible: !root.lyricsLoading && root.lyricsData && root.lyricsData.isInstrumental
+          visible: root.hasMedia && !root.lyricsLoading && root.lyricsData && root.lyricsData.isInstrumental
           text: "♪ Instrumental track ♪"
           color: Qt.darker(root.bar.foreground, 1.3)
           font.family: root.bar.fontFamily
@@ -593,7 +683,7 @@ BarWidget {
         // Not found state
         Text {
           anchors.centerIn: parent
-          visible: !root.lyricsLoading && root.lyricsData && !root.lyricsData.success && !root.lyricsData.isInstrumental
+          visible: root.hasMedia && !root.lyricsLoading && root.lyricsData && !root.lyricsData.success && !root.lyricsData.isInstrumental
           text: "No lyrics available for this song"
           color: Qt.darker(root.bar.foreground, 1.6)
           font.family: root.bar.fontFamily
@@ -605,7 +695,7 @@ BarWidget {
           id: lyricsListView
           anchors.fill: parent
           anchors.margins: Style.space(8)
-          visible: (!root.lyricsLoading || root.lyricsData) && root.lyricsData && root.lyricsData.hasSynced
+          visible: root.hasMedia && (!root.lyricsLoading || root.lyricsData) && root.lyricsData && root.lyricsData.hasSynced
           model: root.lyricsData ? root.lyricsData.syncedLines : []
           spacing: Style.space(6)
           clip: true
@@ -672,8 +762,8 @@ BarWidget {
         ListView {
           anchors.fill: parent
           anchors.margins: Style.space(8)
-          visible: (!root.lyricsLoading || root.lyricsData) && root.lyricsData && !root.lyricsData.hasSynced && root.lyricsData.plainLines && root.lyricsData.plainLines.length > 0
-          model: root.lyricsData ? root.lyricsData.plainLines : []
+          visible: root.hasMedia && (!root.lyricsLoading || root.lyricsData) && root.lyricsData && !root.lyricsData.hasSynced && root.lyricsData.plainLines && root.lyricsData.plainLines.length > 0
+          model: (root.hasMedia && root.lyricsData) ? root.lyricsData.plainLines : []
           spacing: Style.space(4)
           clip: true
 
